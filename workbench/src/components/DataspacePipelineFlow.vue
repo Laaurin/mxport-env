@@ -124,7 +124,7 @@ const expanded = ref(true);
             {{ result.status >= 200 && result.status < 300 ? 'Zugriff erlaubt' : 'Zugriff verweigert' }}
           </div>
           <div class="io-sub">
-            {{ result.fromCache ? 'Aus Zwischenspeicher geladen' : `Vom Ursprungs-Repository geladen (${result.durationMs} ms)` }}
+            Vom Ursprungs-Repository geladen ({{ result.durationMs }} ms)
           </div>
         </div>
       </div>

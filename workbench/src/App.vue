@@ -20,8 +20,6 @@ import {
   resolveAndFetchUrn,
   compareSuppliersViaLookup,
   listRegisteredCompanies,
-  clearDataspaceCache,
-  getCacheStats,
   type ActorDefinition,
   type ExecutionResult,
   type SupplierComparisonEntry,
@@ -42,7 +40,6 @@ const lastResult = ref<ExecutionResult | null>(null);
 const comparisonLoading = ref<boolean>(false);
 const comparisonEntries = ref<SupplierComparisonEntry[]>([]);
 const registeredCompanies = ref<CompanyLookupRecord[]>([]);
-const cacheStats = ref<{ lookups: number; resources: number }>({ lookups: 0, resources: 0 });
 
 const currentIdentity = computed<ActorDefinition>(() => {
   return ACTORS.find((a) => a.id === selectedIdentityId.value) || ACTORS[0];
@@ -95,10 +92,6 @@ const basyxGuiUrl = computed<string>(() => {
   return baseViewerUrl.value;
 });
 
-function updateCacheBadge() {
-  cacheStats.value = getCacheStats();
-}
-
 /**
  * Wechselt das aktive Akteur-Profil (A–F).
  * Die aktuell im State gesetzte Ziel-Ressource (targetUrnInput) bleibt erhalten
@@ -130,7 +123,7 @@ async function selectIdentity(actorId: string) {
     targetUrnInput.value = actor.knownUrns[0].urn;
   }
 
-  await runLookupAndFetch(false);
+  await runLookupAndFetch();
 }
 
 async function loadActorDefaultResource() {
@@ -138,45 +131,35 @@ async function loadActorDefaultResource() {
   if (actor.knownUrns.length > 0) {
     targetUrnInput.value = actor.knownUrns[0].urn;
     activeView.value = 'overview';
-    await runLookupAndFetch(false);
+    await runLookupAndFetch();
   }
 }
 
 async function handleInspectUrn(urn: string) {
   targetUrnInput.value = urn;
   activeView.value = 'overview';
-  await runLookupAndFetch(false);
+  await runLookupAndFetch();
 }
 
-async function runLookupAndFetch(forceRefresh: boolean = false) {
+async function runLookupAndFetch() {
   if (!targetUrnInput.value.trim()) return;
   executionLoading.value = true;
   try {
     lastResult.value = await resolveAndFetchUrn(
       targetUrnInput.value.trim(),
       selectedIdentityId.value,
-      'specific-resource',
-      undefined,
-      forceRefresh
+      'specific-resource'
     );
-    updateCacheBadge();
   } finally {
     executionLoading.value = false;
   }
 }
 
-async function handleClearCacheAndReload() {
-  clearDataspaceCache();
-  updateCacheBadge();
-  await runLookupAndFetch(true);
-}
-
-async function runSupplierComparison(forceRefresh: boolean = false) {
+async function runSupplierComparison() {
   comparisonLoading.value = true;
   activeView.value = 'comparison';
   try {
-    comparisonEntries.value = await compareSuppliersViaLookup(selectedIdentityId.value, forceRefresh);
-    updateCacheBadge();
+    comparisonEntries.value = await compareSuppliersViaLookup(selectedIdentityId.value);
   } finally {
     comparisonLoading.value = false;
   }
@@ -192,7 +175,7 @@ async function refreshLookupDirectory() {
 
 async function handleChangeView(view: ActiveViewTab) {
   if (view === 'comparison') {
-    await runSupplierComparison(false);
+    await runSupplierComparison();
   } else if (view === 'lookup') {
     activeView.value = 'lookup';
     await refreshLookupDirectory();
@@ -203,7 +186,7 @@ async function handleChangeView(view: ActiveViewTab) {
 
 async function handleAdminUpdated() {
   await refreshLookupDirectory();
-  await runLookupAndFetch(true);
+  await runLookupAndFetch();
 }
 
 onMounted(async () => {
@@ -238,10 +221,8 @@ onMounted(async () => {
       :actor-short-code="currentIdentity.shortCode"
       :resources="DATASPACE_RESOURCES"
       :loading="executionLoading"
-      :last-result="lastResult"
-      @resolve="runLookupAndFetch(false)"
+      @resolve="runLookupAndFetch"
       @load-actor-default="loadActorDefaultResource"
-      @clear-cache="handleClearCacheAndReload"
     />
 
     <main class="main-stage">
@@ -292,7 +273,7 @@ onMounted(async () => {
         v-if="activeView === 'comparison'"
         :entries="comparisonEntries"
         :loading="comparisonLoading"
-        @refresh="runSupplierComparison(true)"
+        @refresh="runSupplierComparison"
         @inspect-urn="handleInspectUrn"
       />
 
@@ -300,7 +281,6 @@ onMounted(async () => {
       <CompanyLookupDirectoryView
         v-if="activeView === 'lookup'"
         :companies="registeredCompanies"
-        :cache-stats="cacheStats"
       />
     </main>
   </div>

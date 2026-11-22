@@ -1,20 +1,18 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { DataspaceResourceItem, ExecutionResult } from '../services/dataspace-client';
+import type { DataspaceResourceItem } from '../services/dataspace-client';
 
 const props = defineProps<{
   actorShortCode: string;
   resources: DataspaceResourceItem[];
   targetUrn: string;
   loading: boolean;
-  lastResult: ExecutionResult | null;
 }>();
 
 const emit = defineEmits<{
   (e: 'update:targetUrn', urn: string): void;
   (e: 'resolve'): void;
   (e: 'load-actor-default'): void;
-  (e: 'clear-cache'): void;
 }>();
 
 const groupedResources = computed(() => {
@@ -84,15 +82,6 @@ function onUrnInput(event: Event) {
         @click="emit('resolve')"
       >
         {{ loading ? 'Lädt...' : 'Abrufen' }}
-      </button>
-
-      <button
-        v-if="lastResult?.fromCache"
-        type="button"
-        class="btn btn-sm"
-        @click="emit('clear-cache')"
-      >
-        Aus Zwischenspeicher geladen — Neu vom Ursprungs-Repo laden
       </button>
     </div>
   </section>

@@ -50,7 +50,6 @@ export interface LookupResolution {
   directLookupUrl: string;
   status: number;
   durationMs: number;
-  fromCache: boolean;
   company: CompanyLookupRecord | null;
   aasRepositoryUrl: string | null;
   submodelRepositoryUrl: string | null;
@@ -73,7 +72,6 @@ export interface ExecutionResult {
   statusText: string;
   durationMs: number;
   timestamp: string;
-  fromCache: boolean;
   headers: Record<string, string>;
   data: any;
   rawText: string;
@@ -97,7 +95,6 @@ export interface SupplierComparisonEntry {
   nameplate: Record<string, string>;
   technicalData: Record<string, string>;
   status: number;
-  fromCache: boolean;
 }
 
 /**
@@ -551,26 +548,8 @@ export const DATASPACE_RESOURCES: DataspaceResourceItem[] = [
   },
 ];
 
-// Client-side caches so repeated lookups & data fetches don't hit the origin repo every time
+// Short-lived token cache for active OAuth2 access tokens within their validity window
 const tokenCache: Record<string, { token: string; expiresAt: number; decoded: any }> = {};
-const lookupCache: Record<string, { resolution: LookupResolution; expiresAt: number }> = {};
-const resourceCache: Record<string, { result: ExecutionResult; expiresAt: number }> = {};
-const parentAasCache: Record<string, string> = {};
-
-const CACHE_TTL_MS = 120 * 1000; // 2 minutes
-
-export function clearDataspaceCache(): void {
-  for (const k of Object.keys(lookupCache)) delete lookupCache[k];
-  for (const k of Object.keys(resourceCache)) delete resourceCache[k];
-  for (const k of Object.keys(parentAasCache)) delete parentAasCache[k];
-}
-
-export function getCacheStats(): { lookups: number; resources: number } {
-  return {
-    lookups: Object.keys(lookupCache).length,
-    resources: Object.keys(resourceCache).length,
-  };
-}
 
 export function toBase64(input: string): string {
   return btoa(input);
@@ -700,23 +679,12 @@ function parseCompanyEndpoints(company: CompanyLookupRecord | null): {
 }
 
 /**
- * Resolves a semantic Asset / AAS / Submodel URN via the Company Lookup Service:
+ * Resolves a semantic Asset / AAS / Submodel URN live via the Company Lookup Service:
  * GET http://lookup.localhost/api/v2/companies?asset_id=<base64url(urn)>
- * Uses in-memory caching unless forceRefresh is true.
  */
 export async function lookupCompanyByAssetUrn(
-  urn: string,
-  forceRefresh: boolean = false
+  urn: string
 ): Promise<LookupResolution> {
-  const now = Date.now();
-  if (!forceRefresh && lookupCache[urn] && lookupCache[urn].expiresAt > now) {
-    return {
-      ...lookupCache[urn].resolution,
-      durationMs: 0,
-      fromCache: true,
-    };
-  }
-
   const encodedQuery = toBase64Url(urn);
   const lookupApiUrl = `/cluster-api/lookup/api/v2/companies?asset_id=${encodedQuery}`;
   const directLookupUrl = `http://lookup.localhost/api/v2/companies?asset_id=${encodedQuery}`;
@@ -732,7 +700,7 @@ export async function lookupCompanyByAssetUrn(
     const company: CompanyLookupRecord | null = rawResponse?.result?.[0] || null;
     const { aasRepositoryUrl, submodelRepositoryUrl, resolvedHost } = parseCompanyEndpoints(company);
 
-    const resolution: LookupResolution = {
+    return {
       success: response.ok && !!company && !!resolvedHost,
       queryType: 'asset_id',
       queryValue: urn,
@@ -741,7 +709,6 @@ export async function lookupCompanyByAssetUrn(
       directLookupUrl,
       status: response.status,
       durationMs,
-      fromCache: false,
       company,
       aasRepositoryUrl,
       submodelRepositoryUrl,
@@ -749,12 +716,6 @@ export async function lookupCompanyByAssetUrn(
       rawResponse,
       errorMessage: !company ? `No company matched asset_id pattern for '${urn}'` : undefined,
     };
-
-    if (resolution.success) {
-      lookupCache[urn] = { resolution, expiresAt: now + CACHE_TTL_MS };
-    }
-
-    return resolution;
   } catch (err: any) {
     return {
       success: false,
@@ -765,7 +726,6 @@ export async function lookupCompanyByAssetUrn(
       directLookupUrl,
       status: 0,
       durationMs: Math.round(performance.now() - start),
-      fromCache: false,
       company: null,
       aasRepositoryUrl: null,
       submodelRepositoryUrl: null,
@@ -777,7 +737,7 @@ export async function lookupCompanyByAssetUrn(
 }
 
 /**
- * Full 3-Step Dataspace Resolution & Request Execution (with Local Caching):
+ * Full 3-Step Live Dataspace Resolution & Request Execution:
  * 1. Resolves the target Company & Repository Endpoint dynamically via Company Lookup (?asset_id=...)
  * 2. Attaches the active actor's Keycloak token (if authenticated)
  * 3. Calls the dynamically resolved AAS/Submodel Repository endpoint via its Gateway (STS + Dynamic RBAC)
@@ -787,8 +747,7 @@ export async function resolveAndFetchUrn(
   targetUrn: string,
   identityActorId: string,
   resourceMode: 'specific-resource' | 'shells-catalog' | 'submodels-catalog' = 'specific-resource',
-  existingLookup?: LookupResolution,
-  forceRefresh: boolean = false
+  existingLookup?: LookupResolution
 ): Promise<ExecutionResult> {
   const identityActor = ACTORS.find((a) => a.id === identityActorId);
   const knownTarget = identityActor?.knownUrns.find((u) => u.urn === targetUrn);
@@ -798,23 +757,7 @@ export async function resolveAndFetchUrn(
     globalCatalogTarget?.originHint ||
     `Manuelle URN-Abfrage über Company Lookup (?asset_id=${toBase64Url(targetUrn).slice(0, 16)}...)`;
 
-  const cacheKey = `${identityActorId}:${resourceMode}:${targetUrn}`;
-  const now = Date.now();
-  if (!forceRefresh && resourceCache[cacheKey] && resourceCache[cacheKey].expiresAt > now) {
-    const cached = resourceCache[cacheKey].result;
-    return {
-      ...cached,
-      durationMs: 0,
-      fromCache: true,
-      lookupStep: {
-        ...cached.lookupStep,
-        durationMs: 0,
-        fromCache: true,
-      },
-    };
-  }
-
-  const lookupStep = existingLookup || (await lookupCompanyByAssetUrn(targetUrn, forceRefresh));
+  const lookupStep = existingLookup || (await lookupCompanyByAssetUrn(targetUrn));
 
   if (!lookupStep.success || !lookupStep.resolvedHost) {
     return {
@@ -825,7 +768,6 @@ export async function resolveAndFetchUrn(
       statusText: lookupStep.errorMessage || 'Discovery Lookup Failed',
       durationMs: lookupStep.durationMs,
       timestamp: new Date().toISOString(),
-      fromCache: false,
       headers: {},
       data: lookupStep.rawResponse,
       rawText: JSON.stringify(lookupStep.rawResponse, null, 2) || lookupStep.errorMessage || '',
@@ -890,33 +832,28 @@ export async function resolveAndFetchUrn(
 
   // Dynamically discover the parent AAS on the Lookup-resolved provider when a Submodel URN was queried
   if (isSubmodelUrn && resourceMode === 'specific-resource') {
-    if (!forceRefresh && parentAasCache[targetUrn]) {
-      resolvedAasUrl = parentAasCache[targetUrn];
-    } else {
-      try {
-        const shellsRes = await fetch(`/cluster-api/host/${resolvedHost}/shells`, {
-          method: 'GET',
-          headers,
-        });
-        if (shellsRes.ok) {
-          const shellsJson = await shellsRes.json().catch(() => null);
-          const shellsList: any[] = Array.isArray(shellsJson?.result) ? shellsJson.result : [];
-          const parentShell =
-            shellsList.find(
-              (s) =>
-                Array.isArray(s.submodels) &&
-                s.submodels.some(
-                  (ref: any) => Array.isArray(ref.keys) && ref.keys.some((k: any) => k.value === targetUrn)
-                )
-            ) || shellsList[0];
-          if (parentShell?.id) {
-            resolvedAasUrl = `${baseAasUrl}/${toBase64(parentShell.id)}`;
-            parentAasCache[targetUrn] = resolvedAasUrl;
-          }
+    try {
+      const shellsRes = await fetch(`/cluster-api/host/${resolvedHost}/shells`, {
+        method: 'GET',
+        headers,
+      });
+      if (shellsRes.ok) {
+        const shellsJson = await shellsRes.json().catch(() => null);
+        const shellsList: any[] = Array.isArray(shellsJson?.result) ? shellsJson.result : [];
+        const parentShell =
+          shellsList.find(
+            (s) =>
+              Array.isArray(s.submodels) &&
+              s.submodels.some(
+                (ref: any) => Array.isArray(ref.keys) && ref.keys.some((k: any) => k.value === targetUrn)
+              )
+          ) || shellsList[0];
+        if (parentShell?.id) {
+          resolvedAasUrl = `${baseAasUrl}/${toBase64(parentShell.id)}`;
         }
-      } catch {
-        // Leave resolvedAasUrl null if unauthenticated / forbidden on /shells
       }
+    } catch {
+      // Leave resolvedAasUrl null if unauthenticated / forbidden on /shells
     }
   }
 
@@ -957,7 +894,7 @@ export async function resolveAndFetchUrn(
     const headerSourceToken = resHeaders['x-dataspace-source-token'] || callerTokenRaw;
     const headerExchangedToken = resHeaders['x-dataspace-exchanged-token'] || null;
 
-    const result: ExecutionResult = {
+    return {
       url: proxyUrl,
       directUrl,
       method: 'GET',
@@ -965,7 +902,6 @@ export async function resolveAndFetchUrn(
       statusText: response.statusText,
       durationMs,
       timestamp: new Date().toISOString(),
-      fromCache: false,
       headers: resHeaders,
       data: parsedData,
       rawText,
@@ -980,12 +916,6 @@ export async function resolveAndFetchUrn(
       sourceJwt: decodeJwtBundle(headerSourceToken),
       exchangedJwt: decodeJwtBundle(headerExchangedToken),
     };
-
-    if (result.isSuccess) {
-      resourceCache[cacheKey] = { result, expiresAt: Date.now() + CACHE_TTL_MS };
-    }
-
-    return result;
   } catch (error: any) {
     const durationMs = Math.round(performance.now() - startTime);
     return {
@@ -996,7 +926,6 @@ export async function resolveAndFetchUrn(
       statusText: error.message || 'Connection Refused',
       durationMs,
       timestamp: new Date().toISOString(),
-      fromCache: false,
       headers: {},
       data: null,
       rawText: error.stack || error.message || 'Failed to reach resolved cluster endpoint.',
@@ -1026,8 +955,7 @@ function extractPropertiesMap(submodel: any): Record<string, string> {
 }
 
 export async function compareSuppliersViaLookup(
-  identityActorId: string = 'actor-d',
-  forceRefresh: boolean = false
+  identityActorId: string = 'actor-d'
 ): Promise<SupplierComparisonEntry[]> {
   const targets = [
     {
@@ -1053,20 +981,18 @@ export async function compareSuppliersViaLookup(
   const results: SupplierComparisonEntry[] = [];
 
   for (const t of targets) {
-    const shellRes = await resolveAndFetchUrn(t.aasUrn, identityActorId, 'specific-resource', undefined, forceRefresh);
+    const shellRes = await resolveAndFetchUrn(t.aasUrn, identityActorId, 'specific-resource');
     const npRes = await resolveAndFetchUrn(
       t.nameplateUrn,
       identityActorId,
       'specific-resource',
-      shellRes.lookupStep,
-      forceRefresh
+      shellRes.lookupStep
     );
     const tdRes = await resolveAndFetchUrn(
       t.techDataUrn,
       identityActorId,
       'specific-resource',
-      shellRes.lookupStep,
-      forceRefresh
+      shellRes.lookupStep
     );
 
     results.push({
@@ -1077,7 +1003,6 @@ export async function compareSuppliersViaLookup(
       nameplate: npRes.isSuccess ? extractPropertiesMap(npRes.data) : {},
       technicalData: tdRes.isSuccess ? extractPropertiesMap(tdRes.data) : {},
       status: shellRes.status,
-      fromCache: shellRes.fromCache && npRes.fromCache && tdRes.fromCache,
     });
   }
 
@@ -1481,7 +1406,6 @@ export async function setRoleSubmodelAccess(
     }
   }
 
-  clearDataspaceCache();
   return fetchActorRepositoryOverview(actor);
 }
 
@@ -1506,7 +1430,6 @@ export async function resetActorSecurityRulesToDefault(
     await setRoleSubmodelAccess(actor, 'partner-f', 'urn:dataspace:d:sm:technical-data', true);
     await setRoleSubmodelAccess(actor, 'customer-e', 'urn:dataspace:d:sm:machine-simulation', false);
   }
-  clearDataspaceCache();
   return fetchActorRepositoryOverview(actor);
 }
 
@@ -1542,7 +1465,6 @@ export async function deleteResourceFromActorRepo(
     DATASPACE_RESOURCES.splice(resIdx, 1);
   }
   removeCustomResourceFromStorage(urn);
-  clearDataspaceCache();
   return fetchActorRepositoryOverview(actor);
 }
 
@@ -1659,7 +1581,6 @@ export async function importCustomModelsToActorRepo(
     saveCustomResourcesToStorage(customAasItem);
   }
 
-  clearDataspaceCache();
   return { importedShells, importedSubmodels };
 }
 
@@ -1752,7 +1673,6 @@ export async function registerNewDataspaceActor(params: {
   }
 
   saveCustomActorsToStorage();
-  clearDataspaceCache();
   return newActor;
 }
 
@@ -1782,7 +1702,6 @@ export async function deleteDataspaceActor(actorId: string, domain: string): Pro
     ACTORS.splice(idx, 1);
   }
   saveCustomActorsToStorage();
-  clearDataspaceCache();
 }
 
 export async function deleteCompanyLookupRecordByDomain(domain: string): Promise<void> {
@@ -1802,5 +1721,4 @@ export async function deleteCompanyLookupRecordByDomain(domain: string): Promise
     ACTORS.splice(actorIdx, 1);
     saveCustomActorsToStorage();
   }
-  clearDataspaceCache();
 }

@@ -3,7 +3,6 @@ import type { CompanyLookupRecord } from '../services/dataspace-client';
 
 defineProps<{
   companies: CompanyLookupRecord[];
-  cacheStats: { lookups: number; resources: number };
 }>();
 </script>
 
