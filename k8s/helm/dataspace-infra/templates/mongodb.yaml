@@ -27,42 +27,29 @@ spec:
               value: {{ .Values.mongodb.rootUsername | quote }}
             - name: MONGO_INITDB_ROOT_PASSWORD
               value: {{ .Values.mongodb.rootPassword | quote }}
+          volumeMounts:
+            - name: mongodb-data
+              mountPath: /data/db
           resources:
             {{- toYaml .Values.mongodb.resources | nindent 12 }}
           readinessProbe:
-            exec:
-              command:
-                - mongosh
-                - --quiet
-                - -u
-                - {{ .Values.mongodb.rootUsername }}
-                - -p
-                - {{ .Values.mongodb.rootPassword }}
-                - --authenticationDatabase
-                - admin
-                - --eval
-                - "db.adminCommand({ ping: 1 })"
-            initialDelaySeconds: 15
+            tcpSocket:
+              port: mongodb
+            initialDelaySeconds: 10
             periodSeconds: 15
-            timeoutSeconds: 8
-            failureThreshold: 5
+            timeoutSeconds: 10
+            failureThreshold: 6
           livenessProbe:
-            exec:
-              command:
-                - mongosh
-                - --quiet
-                - -u
-                - {{ .Values.mongodb.rootUsername }}
-                - -p
-                - {{ .Values.mongodb.rootPassword }}
-                - --authenticationDatabase
-                - admin
-                - --eval
-                - "db.adminCommand({ ping: 1 })"
+            tcpSocket:
+              port: mongodb
             initialDelaySeconds: 30
             periodSeconds: 30
-            timeoutSeconds: 8
-            failureThreshold: 5
+            timeoutSeconds: 10
+            failureThreshold: 6
+      volumes:
+        - name: mongodb-data
+          persistentVolumeClaim:
+            claimName: mongodb-pvc
       tolerations:
         - key: "node.kubernetes.io/disk-pressure"
           operator: "Exists"
@@ -70,6 +57,19 @@ spec:
         - key: "node.kubernetes.io/disk-pressure"
           operator: "Exists"
           effect: "NoExecute"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mongodb-pvc
+  labels:
+    app: mongodb
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
 ---
 apiVersion: v1
 kind: Service
