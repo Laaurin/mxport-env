@@ -16,10 +16,11 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 | **1. Externe Repos (`repos/`) klonen** | `.\setup.ps1` | `./setup.sh` |
 | **2. Cluster erstellen/starten + Images + `deploy-all`** | `.\k8s\scripts\cluster-up.ps1` | `./k8s/scripts/cluster-up.sh` |
 | **3. Nur Helm-Charts aktualisieren (laufendes Cluster)** | `.\k8s\scripts\deploy-all.ps1` | `./k8s/scripts/deploy-all.sh` |
-| **4. E2E-Tests (31/48 Checks) ausführen** | `.\k8s\tests\verify_6actor_chain.ps1` | `./k8s/tests/verify_6actor_chain.sh` |
+| **4. E2E-Tests (48 Checks) ausführen** | `.\k8s\tests\verify_6actor_chain.ps1` | `./k8s/tests/verify_6actor_chain.sh` |
 | **5. Vue Workbench starten (`http://localhost:5173`)** | `.\k8s\scripts\workbench.ps1` | `./k8s/scripts/workbench.sh` |
-| **6. Cluster komplett löschen** | `.\k8s\scripts\cluster-down.ps1` | `./k8s/scripts/cluster-down.sh` |
-| **7. Windows `hosts`-Datei ergänzen (als Admin)** | `.\k8s\scripts\setup-hosts.ps1` | *(nicht nötig)* |
+| **6. Live-Architektur-Monitor (1 Terminal, formatiert)** | `.\k8s\scripts\live-trace.ps1` | `./k8s/scripts/live-trace.sh` |
+| **7. Cluster komplett löschen** | `.\k8s\scripts\cluster-down.ps1` | `./k8s/scripts/cluster-down.sh` |
+| **8. Windows `hosts`-Datei ergänzen (als Admin)** | `.\k8s\scripts\setup-hosts.ps1` | *(nicht nötig)* |
 
 ---
 

@@ -28,7 +28,10 @@ data:
         listen 80;
         server_name {{ .Release.Name }}-gateway;
 
-        location = /healthz { return 200 "OK\n"; }
+        location = /healthz {
+          access_log off;
+          return 200 "OK\n";
+        }
 
         {{- if .Values.secsm.enabled }}
         # Security Submodel Admin API proxy for dynamic RBAC management by the actor
@@ -135,6 +138,12 @@ data:
             end
           }
 
+          log_by_lua_block {
+            require("sts").log_response({
+              local_actor = "{{ .Values.actor.name }}",
+            })
+          }
+
           proxy_pass $upstream;
           proxy_set_header Host $upstream_host;
           proxy_set_header X-Real-IP $remote_addr;
@@ -168,6 +177,48 @@ data:
       local unescaped = ngx.unescape_uri(raw)
       local b64url = string.gsub(string.gsub(unescaped, "%+", "-"), "/", "_")
       return string.gsub(b64url, "=+$", "")
+    end
+
+    local function parse_jwt_info(tok)
+      if not tok or tok == "" then return "kein-token", "keine" end
+      local _, _, payload_b64 = string.find(tok, "^[^%.]+%.([^%.]+)%.[^%.]+$")
+      if not payload_b64 then return "unbekannt", "keine" end
+      local decoded = decode_b64_id(payload_b64)
+      if not decoded then return "unbekannt", "keine" end
+      local ok, data = pcall(cjson.decode, decoded)
+      if not ok or type(data) ~= "table" then return "unbekannt", "keine" end
+      local iss = data.iss or "unbekannt"
+      iss = string.gsub(iss, "^https?://[^/]+/realms/", "keycloak-realm/")
+      local roles_list = {}
+      local seen = {}
+      local function add_role(r)
+        if type(r) == "string" and not seen[r]
+           and r ~= "offline_access" and r ~= "uma_authorization" and r ~= "default-roles-basyx" then
+          seen[r] = true
+          table.insert(roles_list, r)
+        end
+      end
+      if type(data.roles) == "table" then
+        for _, r in ipairs(data.roles) do add_role(r) end
+      end
+      if type(data.realm_access) == "table" and type(data.realm_access.roles) == "table" then
+        for _, r in ipairs(data.realm_access.roles) do add_role(r) end
+      end
+      local roles_str = #roles_list > 0 and table.concat(roles_list, ",") or "keine"
+      return iss, roles_str, (data.aud or "")
+    end
+
+    local function extract_target_urn(uri)
+      if not uri then return "/" end
+      local seg = string.match(uri, "^/shells/([^/]+)") or string.match(uri, "^/submodels/([^/]+)")
+      if seg then
+        local dec = decode_b64_id(seg)
+        if dec and string.find(dec, "^urn:") then
+          local suffix = string.match(uri, "^/shells/[^/]+(/.+)$") or string.match(uri, "^/submodels/[^/]+(/.+)$") or ""
+          return dec .. suffix
+        end
+      end
+      return uri
     end
 
     local VIEWER_CREDENTIALS = {
@@ -286,6 +337,13 @@ data:
 
       if opts.sts_url then
         _M.exchange(opts)
+      else
+        local method = ngx.req.get_method()
+        if method ~= "OPTIONS" and uri ~= "/healthz" then
+          local urn_label = extract_target_urn(uri)
+          ngx.ctx.trace_urn = urn_label
+          ngx.log(ngx.NOTICE, "[ARCH-TRACE]|GATEWAY_IN|", opts.local_actor or "gateway", "|", method, " ", uri, "|URN=", urn_label, "|ISS=oeffentlich|ROLES=keine")
+        end
       end
     end
 
@@ -305,14 +363,26 @@ data:
 
       local cache_name  = opts.cache_name  or "sts_token_cache"
       local default_ttl = opts.default_ttl or 300
+      local uri = ngx.var.uri or ""
+      local method = ngx.req.get_method()
+      local urn_label = extract_target_urn(uri)
+      ngx.ctx.trace_urn = urn_label
 
       local auth = ngx.req.get_headers()["Authorization"]
       if not auth then
+        if method ~= "OPTIONS" and uri ~= "/healthz" then
+          ngx.log(ngx.NOTICE, "[ARCH-TRACE]|GATEWAY_IN|", opts.local_actor or "gateway", "|", method, " ", uri, "|URN=", urn_label, "|ISS=kein-token|ROLES=keine")
+        end
         return
       end
 
       local source_token = string.match(auth, "^[Bb]earer%s+(.+)$")
       if not source_token then return end
+
+      local src_iss, src_roles = parse_jwt_info(source_token)
+      if method ~= "OPTIONS" and uri ~= "/healthz" then
+        ngx.log(ngx.NOTICE, "[ARCH-TRACE]|GATEWAY_IN|", opts.local_actor or "gateway", "|", method, " ", uri, "|URN=", urn_label, "|ISS=", src_iss, "|ROLES=", src_roles)
+      end
 
       local cache = ngx.shared[cache_name]
       local cache_key = target_service .. ":" .. source_token
@@ -347,9 +417,23 @@ data:
         cache:set(cache_key, target_token, tonumber(data.expires_in) or default_ttl)
       end
 
+      local dst_iss, dst_roles, dst_aud = parse_jwt_info(target_token)
+      if method ~= "OPTIONS" and uri ~= "/healthz" then
+        ngx.log(ngx.NOTICE, "[ARCH-TRACE]|STS_EXCHANGE|", opts.local_actor or "sts", "|SRC_ISS=", src_iss, "|DST_ISS=", dst_iss, "|DST_AUD=", dst_aud, "|ROLES=", dst_roles)
+      end
+
       ngx.ctx.source_token = source_token
       ngx.ctx.exchanged_token = target_token
       ngx.req.set_header("Authorization", "Bearer " .. target_token)
+    end
+
+    function _M.log_response(opts)
+      opts = opts or {}
+      local method = ngx.req.get_method()
+      local uri = ngx.var.uri or ""
+      if method == "OPTIONS" or uri == "/healthz" then return end
+      local urn_label = ngx.ctx.trace_urn or extract_target_urn(uri)
+      ngx.log(ngx.NOTICE, "[ARCH-TRACE]|GATEWAY_OUT|", opts.local_actor or "gateway", "|STATUS=", ngx.status, "|URN=", urn_label)
     end
 
     function _M.auth_secsm(opts)

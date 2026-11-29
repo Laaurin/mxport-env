@@ -312,14 +312,18 @@ spec:
             httpGet:
               path: /api/v2/openapi.json
               port: http
-            initialDelaySeconds: 5
-            periodSeconds: 5
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 12
           livenessProbe:
             httpGet:
               path: /api/v2/openapi.json
               port: http
-            initialDelaySeconds: 10
-            periodSeconds: 10
+            initialDelaySeconds: 45
+            periodSeconds: 20
+            timeoutSeconds: 10
+            failureThreshold: 6
       tolerations:
         - key: "node.kubernetes.io/disk-pressure"
           operator: "Exists"
