@@ -16,7 +16,6 @@ import DataspaceAdminDrawer from './components/DataspaceAdminDrawer.vue';
 import {
   ACTORS,
   DATASPACE_RESOURCES,
-  getAccessToken,
   resolveAndFetchUrn,
   compareSuppliersViaLookup,
   listRegisteredCompanies,
@@ -107,18 +106,6 @@ async function selectIdentity(actorId: string) {
   lastResult.value = null;
 
   const actor = ACTORS.find((a) => a.id === actorId);
-  if (actor && actor.hasAuth) {
-    try {
-      const res = await getAccessToken(actor.id);
-      if (res) {
-        activeToken.value = res.token;
-        decodedToken.value = res.decoded;
-      }
-    } catch {
-      // Wird bei der Request-Ausführung behandelt
-    }
-  }
-
   if (!targetUrnInput.value.trim() && actor && actor.knownUrns.length > 0) {
     targetUrnInput.value = actor.knownUrns[0].urn;
   }
@@ -150,6 +137,10 @@ async function runLookupAndFetch() {
       selectedIdentityId.value,
       'specific-resource'
     );
+    if (lastResult.value?.sourceJwt) {
+      activeToken.value = lastResult.value.sourceJwt.raw;
+      decodedToken.value = lastResult.value.sourceJwt.payload;
+    }
   } finally {
     executionLoading.value = false;
   }

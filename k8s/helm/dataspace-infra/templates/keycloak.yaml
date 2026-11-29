@@ -18,7 +18,10 @@ spec:
         - name: keycloak
           image: "{{ .Values.keycloak.image.repository }}:{{ .Values.keycloak.image.tag }}"
           imagePullPolicy: {{ .Values.keycloak.image.pullPolicy }}
-          args: ["start-dev", "--import-realm"]
+          args:
+            - "start-dev"
+            - "--import-realm"
+            - "--spi-events-listener-jboss-logging-success-level=info"
           ports:
             - containerPort: {{ .Values.keycloak.port }}
               name: http

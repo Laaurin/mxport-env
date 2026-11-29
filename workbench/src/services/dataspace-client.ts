@@ -548,9 +548,6 @@ export const DATASPACE_RESOURCES: DataspaceResourceItem[] = [
   },
 ];
 
-// Short-lived token cache for active OAuth2 access tokens within their validity window
-const tokenCache: Record<string, { token: string; expiresAt: number; decoded: any }> = {};
-
 export function toBase64(input: string): string {
   return btoa(input);
 }
@@ -598,14 +595,6 @@ export async function getAccessToken(actorId: string): Promise<{ token: string; 
     return null;
   }
 
-  const now = Date.now();
-  if (tokenCache[actorId] && tokenCache[actorId].expiresAt > now + 10000) {
-    return {
-      token: tokenCache[actorId].token,
-      decoded: tokenCache[actorId].decoded,
-    };
-  }
-
   const tokenUrl = `/cluster-api/keycloak/realms/${actor.realm}/protocol/openid-connect/token`;
   const params = new URLSearchParams();
   params.append('grant_type', 'client_credentials');
@@ -628,13 +617,6 @@ export async function getAccessToken(actorId: string): Promise<{ token: string; 
   const json = await response.json();
   const token = json.access_token;
   const decoded = decodeJwt(token);
-  const expiresInSec = json.expires_in || 300;
-
-  tokenCache[actorId] = {
-    token,
-    expiresAt: now + expiresInSec * 1000,
-    decoded,
-  };
 
   return { token, decoded };
 }
@@ -830,30 +812,35 @@ export async function resolveAndFetchUrn(
     }
   }
 
-  // Dynamically discover the parent AAS on the Lookup-resolved provider when a Submodel URN was queried
+  // Resolve the parent AAS URL for the BaSyx Viewer deep-link when a Submodel URN was queried
   if (isSubmodelUrn && resourceMode === 'specific-resource') {
-    try {
-      const shellsRes = await fetch(`/cluster-api/host/${resolvedHost}/shells`, {
-        method: 'GET',
-        headers,
-      });
-      if (shellsRes.ok) {
-        const shellsJson = await shellsRes.json().catch(() => null);
-        const shellsList: any[] = Array.isArray(shellsJson?.result) ? shellsJson.result : [];
-        const parentShell =
-          shellsList.find(
-            (s) =>
-              Array.isArray(s.submodels) &&
-              s.submodels.some(
-                (ref: any) => Array.isArray(ref.keys) && ref.keys.some((k: any) => k.value === targetUrn)
-              )
-          ) || shellsList[0];
-        if (parentShell?.id) {
-          resolvedAasUrl = `${baseAasUrl}/${toBase64(parentShell.id)}`;
+    const providerActor = ACTORS.find((a) => a.gatewayHost.toLowerCase() === resolvedHost.toLowerCase());
+    if (providerActor?.ownAasUrn) {
+      resolvedAasUrl = `${baseAasUrl}/${toBase64(providerActor.ownAasUrn)}`;
+    } else {
+      try {
+        const shellsRes = await fetch(`/cluster-api/host/${resolvedHost}/shells`, {
+          method: 'GET',
+          headers,
+        });
+        if (shellsRes.ok) {
+          const shellsJson = await shellsRes.json().catch(() => null);
+          const shellsList: any[] = Array.isArray(shellsJson?.result) ? shellsJson.result : [];
+          const parentShell =
+            shellsList.find(
+              (s) =>
+                Array.isArray(s.submodels) &&
+                s.submodels.some(
+                  (ref: any) => Array.isArray(ref.keys) && ref.keys.some((k: any) => k.value === targetUrn)
+                )
+            ) || shellsList[0];
+          if (parentShell?.id) {
+            resolvedAasUrl = `${baseAasUrl}/${toBase64(parentShell.id)}`;
+          }
         }
+      } catch {
+        // Leave resolvedAasUrl null if unauthenticated / forbidden on /shells
       }
-    } catch {
-      // Leave resolvedAasUrl null if unauthenticated / forbidden on /shells
     }
   }
 
